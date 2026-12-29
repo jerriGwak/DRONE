@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8" />
+  <title>DRONE 0-1-2-3 Diag</title>
+  <style>
+    body { margin: 0; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; background: #0b0f14; color: #e5e7eb; }
+    .wrap { max-width: 1080px; margin: 20px auto; padding: 0 16px; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 14px; }
+    .card { background: #131a22; border: 1px solid #243040; border-radius: 8px; padding: 12px; }
+    .label { font-size: 12px; color: #9ca3af; }
+    .val { font-size: 18px; font-weight: 700; margin-top: 4px; }
+    .ok { color: #34d399; } .warn { color: #fbbf24; } .bad { color: #f87171; }
+    canvas { width: 100%; height: 520px; background: #0e141b; border: 1px solid #243040; border-radius: 8px; display: block; }
+    pre { background: #131a22; border: 1px solid #243040; border-radius: 8px; padding: 12px; overflow: auto; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="grid">
+      <div class="card"><div class="label">0. 전원 (throttled)</div><div id="pVal" class="val warn">-</div><div id="pSub" class="label">-</div></div>
+      <div class="card"><div class="label">1. 모터/FC (DRY_RUN)</div><div id="mVal" class="val warn">-</div><div id="mSub" class="label">-</div></div>
+      <div class="card"><div class="label">2. LiDAR 스캔</div><div id="lVal" class="val bad">-</div><div id="lSub" class="label">-</div></div>
+      <div class="card"><div class="label">3. Tailscale 링크</div><div id="tVal" class="val bad">DISCONNECTED</div><div id="tSub" class="label">SSE /stream</div></div>
+    </div>
+    <canvas id="plot" width="1040" height="520"></canvas>
+    <pre id="raw">waiting...</pre>
+  </div>
+  <script>
+    const canvas = document.getElementById("plot");
+    const ctx = canvas.getContext("2d");
+    const MAX_R = 5.0;
+
+    function drawScan(lidar) {
+      const w = canvas.width, h = canvas.height;
+      const cx = w / 2, cy = h * 0.68;
+      const scale = Math.min(w, h) * 0.42 / MAX_R;
+      ctx.clearRect(0, 0, w, h);
+
+      // 거리 링
+      ctx.strokeStyle = "#1f2a37";
+      for (const r of [0.8, 1.6, 3.0, 5.0]) {
+        ctx.beginPath();
+        ctx.arc(cx, cy, r * scale, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+
+      // 기체 위치
+      ctx.fillStyle = "#38bdf8";
+      ctx.beginPath();
+      ctx.arc(cx, cy, 6, 0, Math.PI * 2);
+      ctx.fill();
+
+      // raw 포인트 그대로 출력
+      ctx.fillStyle = lidar.alive ? "#34d399" : "#64748b";
+      for (const [deg, dist] of (lidar.points || [])) {
+        if (!Number.isFinite(dist) || dist <= 0 || dist > MAX_R) continue;
+        const rad = (deg - 90) * Math.PI / 180;
+        const x = cx + Math.cos(rad) * dist * scale;
+        const y = cy + Math.sin(rad) * dist * scale;
+        ctx.fillRect(x - 2, y - 2, 4, 4);
+      }
+    }
+
+    const es = new EventSource("/stream");
+    es.onopen = () => {
+      document.getElementById("tVal").textContent = "CONNECTED";
+      document.getElementById("tVal").className = "val ok";
+    };
+    es.onerror = () => {
+      document.getElementById("tVal").textContent = "STALE/RETRY";
+      document.getElementById("tVal").className = "val bad";
+    };
+    es.onmessage = (ev) => {
+      const d = JSON.parse(ev.data);
+      const p = d.power, m = d.motor, l = d.lidar;
+
+      const pEl = document.getElementById("pVal");
+      pEl.textContent = p.ok === null ? "NO_CMD" : (p.ok ? "OK" : "UNDERVOLT");
+      pEl.className = "val " + (p.ok === null ? "warn" : (p.ok ? "ok" : "bad"));
+      document.getElementById("pSub").textContent = `${p.throttled_hex || "-"} | ${p.note}`;
+
+      const mEl = document.getElementById("mVal");
+      mEl.textContent = m.dry_run ? "DRY_RUN" : "LIVE";
+      mEl.className = "val " + (m.dry_run ? "warn" : "ok");
+      document.getElementById("mSub").textContent = `${m.note} | age=${m.hb_age_ms ?? "-"}ms`;
+
+      const lEl = document.getElementById("lVal");
+      lEl.textContent = l.alive ? `${l.hz} Hz` : "OFFLINE";
+      lEl.className = "val " + (l.alive ? "ok" : "bad");
+      document.getElementById("lSub").textContent = `pts=${l.point_count} age=${l.age_ms ?? "-"}ms ${l.error || ""}`;
+
+      drawScan(l);
+      document.getElementById("raw").textContent = JSON.stringify({
+        ts_ms: d.ts_ms, sectors_m: l.sectors_m, power: p, motor: m, lidar_err: l.error
+      }, null, 2);
+    };
+  </script>
+</body>
+</html>
